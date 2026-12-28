@@ -134,14 +134,21 @@ tr:hover td{background:rgba(6,182,212,.04)}
   <div id="tab1" class="tab-panel" style="display:none">
     <div class="sub-bar">
       <label>审核人</label>
-      <select id="filterReviewer" onchange="renderReview()"><option value="">全部</option></select>
-      <button class="reset-btn" onclick="resetReviewer()">重置审核人</button>
+      <select id="filterReviewer" onchange="pickReviewer(this.value)"><option value="">全部</option></select>
+      <button class="reset-btn" id="reviewBackBtn" onclick="backToReviewSummary()" style="display:none">&larr; 返回汇总</button>
       <span class="result-count" id="reviewCount"></span>
     </div>
-    <table><thead><tr>
-      <th style="width:40px">#</th><th>审核人</th><th class="num-cell">待其审核数</th><th>租户</th><th style="min-width:260px">FAQ标题</th><th>创建人</th><th>提交时间</th><th>知识点目录</th>
-    </tr></thead><tbody id="reviewBody"></tbody></table>
-    <div class="note">状态为「评审中 / UNDER_REVIEW」的知识条目即待审核 FAQ；已按各审核人手握的待审数量从多到少排列。本表为待办队列，不受上方「创建时间」筛选影响。</div>
+    <div id="reviewSummaryWrap">
+      <table><thead><tr>
+        <th style="width:40px">#</th><th>审核人</th><th class="num-cell">待审核数量</th><th>最早提交</th><th class="num-cell">最长挂起</th><th style="width:90px">操作</th>
+      </tr></thead><tbody id="reviewBody"></tbody></table>
+    </div>
+    <div id="reviewDetailWrap" style="display:none">
+      <table><thead><tr>
+        <th style="width:40px">#</th><th style="min-width:280px">FAQ标题</th><th>创建人</th><th>提交时间</th><th>知识点目录</th><th>租户</th>
+      </tr></thead><tbody id="reviewDetailBody"></tbody></table>
+    </div>
+    <div class="note">状态为「评审中 / UNDER_REVIEW」的知识条目即待审核 FAQ，按各审核人待审核数量从多到少排列；点「查看明细」下钻该审核人的待办清单。本表为待办队列，不受上方「创建时间」筛选影响。</div>
   </div>
 
   <div id="tab2" class="tab-panel" style="display:none">
@@ -238,6 +245,8 @@ function goDetail(creator){
 }
 
 // ── 待审核页签 ──
+let reviewDrill = "";  // 非空表示已下钻到该审核人的明细
+
 // 待办队列取全量 DATA（不受创建时间筛选影响），仅受租户/创建人/目录筛选影响
 function pendingRows(){
   const tenant=document.getElementById("filterTenant").value;
@@ -252,62 +261,96 @@ function pendingRows(){
   });
 }
 
-function initReviewerOptions(rows){
+function groupPending(rows){
+  const g={};
+  rows.forEach(r=>{
+    const k=r.reviewer||"未指派";
+    if(!g[k])g[k]={reviewer:k,count:0,items:[]};
+    g[k].count++;
+    g[k].items.push(r);
+  });
+  return Object.values(g).sort((a,b)=>b.count-a.count||a.reviewer.localeCompare(b.reviewer,"zh"));
+}
+
+function initReviewerOptions(groups){
   const sel=document.getElementById("filterReviewer");
-  const prev=sel.value;
-  const cnt={};
-  rows.forEach(r=>{const k=r.reviewer||"未指派";cnt[k]=(cnt[k]||0)+1;});
-  const names=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]||a.localeCompare(b,"zh"));
-  sel.innerHTML='<option value="">全部 ('+rows.length+')</option>'+
-    names.map(n=>'<option value="'+esc(n)+'">'+esc(n)+' ('+cnt[n]+')</option>').join("");
-  sel.value=names.includes(prev)?prev:"";
+  const total=groups.reduce((s,g)=>s+g.count,0);
+  sel.innerHTML='<option value="">全部 ('+total+')</option>'+
+    groups.map(g=>'<option value="'+esc(g.reviewer)+'">'+esc(g.reviewer)+' ('+g.count+')</option>').join("");
+  if(reviewDrill && !groups.some(g=>g.reviewer===reviewDrill)) reviewDrill="";
+  sel.value=reviewDrill;
 }
 
 function renderReview(){
   const rows=pendingRows();
-  initReviewerOptions(rows);
-  const rf=document.getElementById("filterReviewer").value;
-  const shown=rf?rows.filter(r=>(r.reviewer||"未指派")===rf):rows;
-
-  // 各审核人待审数量，用于从大到小排序
-  const cnt={};
-  rows.forEach(r=>{const k=r.reviewer||"未指派";cnt[k]=(cnt[k]||0)+1;});
-  const sorted=shown.slice().sort((a,b)=>{
-    const ka=a.reviewer||"未指派",kb=b.reviewer||"未指派";
-    if(cnt[kb]!==cnt[ka])return cnt[kb]-cnt[ka];
-    if(ka!==kb)return ka.localeCompare(kb,"zh");
-    return (a.createTime||"").localeCompare(b.createTime||"");  // 同一审核人：提交早的在前
-  });
-
+  const groups=groupPending(rows);
+  initReviewerOptions(groups);
   document.getElementById("reviewBadge").textContent=rows.length;
-  document.getElementById("reviewCount").textContent="共 "+sorted.length+" 条待审核";
+
+  if(reviewDrill){
+    const g=groups.find(x=>x.reviewer===reviewDrill);
+    renderReviewDetail(g?g.items:[], reviewDrill);
+  }else{
+    renderReviewSummary(groups, rows.length);
+  }
+}
+
+function renderReviewSummary(groups, total){
+  document.getElementById("reviewSummaryWrap").style.display="";
+  document.getElementById("reviewDetailWrap").style.display="none";
+  document.getElementById("reviewBackBtn").style.display="none";
+  document.getElementById("reviewCount").textContent="共 "+total+" 条待审核 · "+groups.length+" 位审核人";
 
   const body=document.getElementById("reviewBody");
-  if(!sorted.length){body.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:32px">当前无待审核 FAQ</td></tr>';return;}
+  if(!groups.length){body.innerHTML='<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:32px">当前无待审核 FAQ</td></tr>';return;}
+  body.innerHTML=groups.map((g,i)=>{
+    const times=g.items.map(r=>r.createTime).filter(Boolean).sort();
+    const earliest=times[0]?times[0].slice(0,10):"—";
+    const age=daysSince(times[0]);
+    const ageTxt=age===null?"—":(age>14?'<span class="age-warn">'+age+' 天</span>':age+" 天");
+    const q=g.reviewer.replace(/'/g,"\\'");
+    return `<tr>
+      <td style="color:var(--muted)">${i+1}</td>
+      <td><span class="creator-link" onclick="pickReviewer('${q}')">${esc(g.reviewer)}</span></td>
+      <td class="num-cell">${g.count}</td>
+      <td style="white-space:nowrap">${earliest}</td>
+      <td class="num-cell">${ageTxt}</td>
+      <td><span class="creator-link" onclick="pickReviewer('${q}')">查看明细</span></td>
+    </tr>`;
+  }).join("");
+}
+
+function renderReviewDetail(items, reviewer){
+  document.getElementById("reviewSummaryWrap").style.display="none";
+  document.getElementById("reviewDetailWrap").style.display="";
+  document.getElementById("reviewBackBtn").style.display="";
+  document.getElementById("reviewCount").textContent=reviewer+" · 待审核 "+items.length+" 条";
+
+  const sorted=items.slice().sort((a,b)=>(a.createTime||"").localeCompare(b.createTime||""));
+  const body=document.getElementById("reviewDetailBody");
+  if(!sorted.length){body.innerHTML='<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:32px">无匹配数据</td></tr>';return;}
   body.innerHTML=sorted.map((r,i)=>{
-    const rv=r.reviewer||"未指派";
     const age=daysSince(r.createTime);
     const ageTxt=age===null?"":(age>14?'<span class="age-warn">'+age+' 天</span>':age+" 天");
     return `<tr>
       <td style="color:var(--muted)">${i+1}</td>
-      <td class="reviewer-cell"><span class="creator-link" onclick="pickReviewer('${rv.replace(/'/g,"\\'")}')">${esc(rv)}</span></td>
-      <td class="num-cell">${cnt[rv]}</td>
-      <td>${esc(r.tenant)}</td>
       <td>${r.url?'<a class="link-title" href="'+r.url+'" target="_blank">'+esc(r.title)+'</a>':esc(r.title)}</td>
       <td>${esc(r.creator)}</td>
       <td style="white-space:nowrap">${esc((r.createTime||"").slice(0,10))}${ageTxt?'<div style="font-size:11px;color:var(--muted)">已挂 '+ageTxt+'</div>':''}</td>
       <td>${esc(r.category)}</td>
+      <td>${esc(r.tenant)}</td>
     </tr>`;
   }).join("");
 }
 
 function pickReviewer(rv){
+  reviewDrill=rv;
   document.getElementById("filterReviewer").value=rv;
   renderReview();
 }
 
-function resetReviewer(){
-  document.getElementById("filterReviewer").value="";
+function backToReviewSummary(){
+  reviewDrill="";
   renderReview();
 }
 
